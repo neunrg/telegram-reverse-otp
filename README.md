@@ -13,6 +13,19 @@ verified you can message the user on Telegram.
 
 Requires Node.js 22.13 or newer.
 
+## Contents
+
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Full example: Express](#full-example-express)
+- [Usage guide](#usage-guide): [verify](#verify-a-user), [code format](#choose-the-code-format), [notifications](#send-notifications), [connections](#manage-connections), [errors](#handle-errors)
+- [Receiving bot messages: polling or webhook](#receiving-bot-messages-polling-or-webhook)
+- [Storage](#storage)
+- [Customizing bot messages](#customizing-bot-messages)
+- [Security](#security)
+- [Troubleshooting](#troubleshooting)
+- [API reference](#api-reference)
+
 ## How it works
 
 1. Your page shows a QR code and a short code (you choose its length and characters).
@@ -60,6 +73,8 @@ if (!result.ok) console.log(result.reason);
 ```
 
 [`examples/server.js`](examples/server.js) is a complete demo with a web page.
+
+> Use this to link Telegram to an account that is already logged in, not as a login method. See [Security](#security).
 
 ## Full example: Express
 
@@ -156,7 +171,48 @@ app.listen(3000);
 
 **5. Run** with `BOT_TOKEN` and `SESSION_SECRET` set, and open http://localhost:3000.
 
-## Choosing the code
+## Usage guide
+
+The examples below use the `telegram` instance from the quick start.
+
+### Verify a user
+
+```js
+const v = await telegram.createVerification({
+  userId: "user-1",                  // required: your own user ID, as a string
+  accountLabel: "jane@example.com",  // optional: shown by the bot
+  notificationConsent: true,         // optional: start with notifications on (default)
+});
+```
+
+| Field | Use |
+| --- | --- |
+| `v.id` | Pass to `getVerification`. Keep it in the server-side session |
+| `v.code` | Show it to the user |
+| `v.qrDataUrl` | Use as `<img src>` |
+| `v.qrSvg` | The same QR code as SVG markup |
+| `v.url` | Link for users who are already on their phone |
+| `v.expiresAt` | A `Date`, for a countdown |
+
+Then check the status until it is no longer `pending`:
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| `pending` | Waiting for the user | Keep polling |
+| `verified` | Linked | Continue |
+| `failed` | Too many wrong codes | Offer a new code |
+| `expired` | The time ran out | Offer a new code |
+| `cancelled` | A newer verification replaced this one | Offer a new code |
+
+To react on the server, listen for the event:
+
+```js
+telegram.on("verified", ({ userId, chatId, telegramUser }) => {
+  console.log(`${userId} linked @${telegramUser.username ?? telegramUser.id} (chat ${chatId})`);
+});
+```
+
+### Choose the code format
 
 Codes can be 3 to 12 characters long: digits, letters, or both.
 
@@ -174,14 +230,178 @@ await telegram.createVerification({ userId, codeLength: 4, codeType: "numeric" }
 | `"alphabetic"` | `KXQPDM` | A-Z without the look-alikes I, L, O |
 | `"alphanumeric"` | `K7XQ4M` | The same letters, and 2-9 |
 
-Users can type lower case, spaces or dashes, and digits from other keyboards (`٥٨٣`, `५८३`, `５８３`).
+Users can type lower case letters, spaces and dashes. Digits typed on Arabic, Persian, Devanagari, Bengali,
+Thai and other non-Latin keyboards are accepted too.
 Text that does not look like a code gets a hint and does not use up an attempt.
 
 Shorter codes are easier to guess. Someone who has the QR link but not the code gets `maxAttempts`
 guesses: with 5 attempts that is a 1 in 200 chance for 3 digits and 1 in 200,000 for 6 digits.
 Use 6 or more unless you have a reason not to.
 
-## Security: read this first
+### Send notifications
+
+```js
+import { escapeHtml } from "telegram-reverse-otp";
+
+await telegram.notify(userId, `<b>Payment due</b>\n${escapeHtml(invoice.title)}`, {
+  parseMode: "HTML", // default is plain text
+  buttons: [{ text: "Pay now", url: "https://acme.example/pay" }],
+  silent: false,
+  protectContent: false,
+});
+
+await telegram.broadcast(userIds, "Maintenance tonight at 22:00"); // paced, returns a result per user
+```
+
+`notify` returns `{ ok: true, messageId }` or `{ ok: false, reason }`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `not_connected` | The user has not linked Telegram |
+| `no_consent` | The user turned notifications off |
+| `blocked` | The user blocked the bot. Clears when they unblock it |
+| `unreachable` | Telegram does not know the chat |
+| `failed` | Anything else; see `error`. After a timeout the message may still have arrived |
+
+Users can send `/stop` and `/resume` to the bot to turn notifications off and on.
+
+### Manage connections
+
+```js
+const connection = await telegram.getConnection("user-1");
+// null, or { userId, chatId, status: "active" | "blocked" | "unknown", consent, verifiedAt }
+
+await telegram.setNotificationConsent("user-1", false); // from your settings page
+await telegram.disconnect("user-1");                    // unlink and delete the chat ID
+
+// One Telegram account can be linked to several of your users. To find them:
+const linked = await telegram.getConnectionsByChat(chatId);
+```
+
+### Handle errors
+
+`notify` and `broadcast` return delivery problems. Other methods throw, for example when Telegram or
+your database cannot be reached. Background failures are emitted as `error` events.
+
+```js
+import { TelegramApiError } from "telegram-reverse-otp";
+
+telegram.on("error", (err) => logger.error(err));
+
+try {
+  await telegram.createVerification({ userId: "user-1" });
+} catch (err) {
+  if (err instanceof TelegramApiError) console.error(err.code, err.description);
+  else throw err;
+}
+```
+
+## Receiving bot messages: polling or webhook
+
+Your server must receive the messages users send to the bot. Choose one of the two ways:
+
+| | Long polling | Webhook |
+| --- | --- | --- |
+| How it works | Your server asks Telegram for new messages | Telegram calls your URL |
+| Public HTTPS URL | Not needed | Required |
+| Best for | Development, a single server process | Serverless, several instances |
+
+### Long polling
+
+```js
+await telegram.start();
+// On shutdown:
+await telegram.stop();
+```
+
+Run it in exactly one process per bot.
+
+### Webhook
+
+Set `webhookSecret` when creating the instance (16-256 characters from `A-Z a-z 0-9 _ -`):
+
+```js
+const telegram = new TelegramReverseOtp({
+  botToken: process.env.BOT_TOKEN,
+  appName: "Acme",
+  store: postgresStore(new pg.Pool()),
+  webhookSecret: process.env.WEBHOOK_SECRET,
+});
+```
+
+Express:
+
+```js
+app.post("/telegram/webhook", telegram.webhookHandler());
+```
+
+Next.js (`app/telegram/webhook/route.js`), and similarly any framework with web `Request` and `Response`:
+
+```js
+export const POST = (request) => telegram.handleWebhookRequest(request);
+```
+
+Then register the URL once per deployment:
+
+```js
+await telegram.setWebhook("https://acme.example/telegram/webhook");
+```
+
+### With an existing bot
+
+If the bot already runs on grammY, Telegraf or similar, pass raw updates to `handleUpdate(update)`. It returns `false`
+for updates that are not for this library. Include `my_chat_member` in your allowed updates to track blocking.
+
+## Storage
+
+```js
+import { DatabaseSync } from "node:sqlite";
+import pg from "pg"; // npm install pg
+import { postgresStore, sqliteStore, MemoryStore } from "telegram-reverse-otp";
+
+postgresStore(new pg.Pool());                    // production, multiple instances
+sqliteStore(new DatabaseSync("telegram.db"));    // single server
+new MemoryStore();                               // default; development only, lost on restart
+```
+
+Tables (`trotp_*`) are created automatically; `SQL_SCHEMA` has the statements if you run your own
+migrations. For another database, implement the exported `Store` interface.
+
+Changing the bot token invalidates codes that are pending at that moment. If you switch to a different
+bot, users must link again, because a bot can only message users who started it.
+
+## Customizing bot messages
+
+Every text the bot sends can be replaced, for example to match your tone or to translate it into any
+language. Texts you leave out keep their English default.
+
+```js
+new TelegramReverseOtp({
+  botToken: process.env.BOT_TOKEN,
+  appName: "Acme",
+  messages: {
+    askCode: (m) =>
+      `Please send the ${m.codeLength}-character code shown on ${m.appName}. ` +
+      `If someone else sent you this link, do not continue.`,
+    verified: (m) => `Thank you. Your ${m.appName} account is now connected.`,
+    wrongCode: (m) => `Incorrect code. Attempts left: ${m.attemptsLeft}.`,
+  },
+});
+```
+
+| Message | Sent when |
+| --- | --- |
+| `askCode` | The user opened the link. Keep the warning about links from other people |
+| `verified` | The code was correct |
+| `wrongCode` | The code was wrong and attempts remain |
+| `invalidFormat` | The text does not look like a code |
+| `tooManyAttempts` | The last attempt was wrong |
+| `expired` | The link or code is no longer valid |
+| `replaced` | Sent to the old chat when the user links a different Telegram account |
+| `notificationsOff`, `notificationsOn` | After `/stop` and `/resume` |
+| `help` | Any other message |
+
+## Security
 
 **Use this to link Telegram to an account that is already logged in. Do not use it as a login method.**
 An attacker can open your page, then send *their* QR link and code to a victim. If that logged someone
@@ -209,89 +429,6 @@ What you must do:
 
 A Telegram chat ID identifies a Telegram account. It does not reveal or verify a phone number.
 
-## Notifications
-
-```js
-import { escapeHtml } from "telegram-reverse-otp";
-
-await telegram.notify(userId, `<b>Payment due</b>\n${escapeHtml(invoice.title)}`, {
-  parseMode: "HTML", // default is plain text
-  buttons: [{ text: "Pay now", url: "https://acme.example/pay" }],
-  silent: false,
-  protectContent: false,
-});
-
-await telegram.broadcast(userIds, "Maintenance tonight at 22:00"); // paced, returns a result per user
-```
-
-`notify` returns `{ ok: true, messageId }` or `{ ok: false, reason }`:
-
-| `reason` | Meaning |
-| --- | --- |
-| `not_connected` | The user has not linked Telegram |
-| `no_consent` | The user turned notifications off |
-| `blocked` | The user blocked the bot. Clears when they unblock it |
-| `unreachable` | Telegram does not know the chat |
-| `failed` | Anything else; see `error`. After a timeout the message may still have arrived |
-
-Users can send `/stop` and `/resume` to the bot. From your settings page, use
-`setNotificationConsent(userId, boolean)`.
-
-## Receiving updates
-
-**Long polling**: `await telegram.start()` / `await telegram.stop()`. Simplest, needs no public URL.
-Run it in exactly one process per bot.
-
-**Webhook**: use this on serverless or with several instances.
-
-```js
-const telegram = new TelegramReverseOtp({ /* ... */ webhookSecret: process.env.WEBHOOK_SECRET });
-
-app.post("/telegram", telegram.webhookHandler()); // Express or node:http
-export const POST = (req) => telegram.handleWebhookRequest(req); // Next.js, Hono, Bun...
-
-await telegram.setWebhook("https://acme.example/telegram"); // once per deployment
-```
-
-**Existing bot** (grammY, Telegraf...): pass raw updates to `handleUpdate(update)`. It returns `false`
-for updates that are not for this library. Include `my_chat_member` in your allowed updates to track blocking.
-
-## Stores
-
-```js
-import pg from "pg";
-import { postgresStore, sqliteStore, MemoryStore } from "telegram-reverse-otp";
-
-postgresStore(new pg.Pool());                    // production, multiple instances
-sqliteStore(new DatabaseSync("telegram.db"));    // single server
-new MemoryStore();                               // default; development only, lost on restart
-```
-
-Tables (`trotp_*`) are created automatically; `SQL_SCHEMA` has the statements if you run your own
-migrations. For another database, implement the exported `Store` interface.
-
-Changing the bot token invalidates codes that are pending at that moment. If you switch to a different
-bot, users must link again, because a bot can only message users who started it.
-
-## Translating the bot
-
-Every text can be replaced. Anything you leave out stays in English.
-
-```js
-new TelegramReverseOtp({
-  botToken,
-  appName: "Acme",
-  messages: {
-    askCode: (m) => `${m.appName} के पेज पर दिखा ${m.codeLength} अक्षर का कोड भेजें। अगर यह लिंक किसी और ने भेजा है, तो आगे न बढ़ें।`,
-    verified: () => "✅ वेरिफ़ाई हो गया।",
-    wrongCode: (m) => `❌ गलत कोड। ${m.attemptsLeft} प्रयास बाकी।`,
-  },
-});
-```
-
-Also available: `invalidFormat`, `tooManyAttempts`, `expired`, `replaced`, `notificationsOff`,
-`notificationsOn`, `help`. Keep the "someone else sent you this" warning in `askCode`.
-
 ## Troubleshooting
 
 | Problem | Cause and fix |
@@ -305,7 +442,7 @@ Also available: `invalidFormat`, `tooManyAttempts`, `expired`, `replaced`, `noti
 | Links are lost after a restart | You are using the default `MemoryStore`. Use SQLite or PostgreSQL |
 | `notify` returns `not_connected` | The `userId` differs from the one passed to `createVerification` |
 
-## API
+## API reference
 
 ### `new TelegramReverseOtp(options)`
 
@@ -318,7 +455,7 @@ Also available: `invalidFormat`, `tooManyAttempts`, `expired`, `replaced`, `noti
 | `codeTtlMs` | `300000` | Up to 1 hour |
 | `maxAttempts` | `5` | Up to 10 |
 | `webhookSecret` | | Needed for webhooks; 16-256 of `A-Z a-z 0-9 _ -` |
-| `messages` | English | Override any bot text, e.g. to translate. See `defaultMessages` |
+| `messages` | English | See [Customizing bot messages](#customizing-bot-messages) |
 | `apiRoot` | `https://api.telegram.org` | For a self-hosted Bot API server |
 
 ### Methods

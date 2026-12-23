@@ -1,6 +1,6 @@
 {
   "name": "telegram-reverse-otp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Reverse OTP verification over Telegram: your site shows a QR and a short code, the user sends it to your bot. Then send them notifications. Zero dependencies.",
   "keywords": [
     "telegram",
