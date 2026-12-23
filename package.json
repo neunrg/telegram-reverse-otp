@@ -1,0 +1,53 @@
+{
+  "name": "telegram-reverse-otp",
+  "version": "0.1.0",
+  "description": "Reverse OTP verification over Telegram: your site shows a QR and a short code, the user sends it to your bot. Then send them notifications. Zero dependencies.",
+  "keywords": [
+    "telegram",
+    "telegram-bot",
+    "verification",
+    "qr-code",
+    "notifications",
+    "account-linking",
+    "reverse-otp",
+    "otp"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "examples"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "clean": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc",
+    "test": "npm run build && node --test test/*.test.js",
+    "prepublishOnly": "npm test"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@types/node": "^26.6.12",
+    "jsqr": "^1.4.0",
+    "typescript": "^7.1.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neunrg/telegram-reverse-otp.git"
+  },
+  "homepage": "https://github.com/neunrg/telegram-reverse-otp#readme",
+  "bugs": {
+    "url": "https://github.com/neunrg/telegram-reverse-otp/issues"
+  }
+}
